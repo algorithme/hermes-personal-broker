@@ -1,0 +1,15 @@
+# Disposable IMAP server for the integration test only; holds no real mail.
+#   docker compose -f tests/imap/compose.yaml up -d
+#   cargo test -- --ignored
+#   docker compose -f tests/imap/compose.yaml down
+name: broker-integration-test
+services:
+  imap:
+    image: dovecot/dovecot:2.4.5
+    environment:
+      # Any user name logs in with this password (Dovecot's test image default passdb).
+      USER_PASSWORD: integration-test-only
+    ports:
+      - "127.0.0.1:31993:31993"
+    volumes:
+      - ./all-mail.conf:/etc/dovecot/conf.d/all-mail.conf:ro
