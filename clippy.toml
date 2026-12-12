@@ -1,6 +1,9 @@
-# ADR-0001 tripwire: clippy fails if src/ calls an IMAP command that writes or changes state,
-# or sends raw IMAP outside imap::uid_search. It is a tripwire, not a sandbox: Session's
-# AsMut<T> still reaches the raw stream, and a new IMAP dependency would bypass it.
+# ADR-0001 tripwire: clippy fails if src/ directly calls one of the async-imap methods below,
+# which write, change state, or send raw IMAP. It is a tripwire, not a sandbox:
+# - examine, list and uid_fetch stay allowed, and async-imap formats their arguments into the
+#   command unescaped, so they must only ever get numeric UID sets and constant queries;
+# - Session's AsMut<T> still reaches the raw stream;
+# - a new IMAP dependency would bypass it.
 # CI fails if any path here stops resolving (clippy prints "does not refer to"), so an
 # async-imap upgrade cannot quietly turn the guard off.
 disallowed-methods = [

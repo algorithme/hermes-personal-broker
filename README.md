@@ -118,7 +118,7 @@ CI (`.github/workflows/ci.yml`) runs all of the above, integration test included
 - builds the image, runs it read-only with no capabilities, and checks `/healthz`, the 401 on `/mcp` and a clean stop on SIGTERM;
 - lints the workflows with actionlint and zizmor, and spelling with typos (`_typos.toml` lists accepted words).
 
-`clippy.toml` turns ADR-0001 into lint errors: calling an IMAP command that writes, or sending raw IMAP outside `imap::uid_search`, fails clippy. Run the dependency and spelling checks locally with `cargo deny check` and `typos`.
+`clippy.toml` turns ADR-0001 into lint errors: a direct call to one of async-imap's write or raw-command methods (`select`, `store`, `append`, `run_command`…) fails clippy, with `imap::uid_search` the one allowed raw path. It is a tripwire, not a sandbox; its header lists what it does not catch. Run the dependency and spelling checks locally with `cargo deny check` and `typos`.
 
 ## License
 

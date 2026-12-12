@@ -114,7 +114,8 @@ jobs:
 
       - name: /healthz answers ok and /mcp without the token answers 401
         run: |
-          health=$(curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz)
+          # --retry-all-errors: docker-proxy accepts, then drops, connections until the broker listens.
+          health=$(curl -fsS --retry 15 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/healthz)
           test "$health" = ok
           status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8080/mcp)
           test "$status" = 401
