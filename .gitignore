@@ -1,0 +1,3 @@
+/target
+# Local secret files (see README); this repository is public.
+secrets/

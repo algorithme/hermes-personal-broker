@@ -1,0 +1,8 @@
+# Spelling check, run in CI. The words below are deliberate.
+[default.extend-words]
+# Accepted variant spelling, and a log `outcome` value: renaming it would change the logs.
+unparseable = "unparseable"
+# The first bytes of "café" in encoded test fixtures.
+caf = "caf"
+# As in "mis-set".
+mis = "mis"
