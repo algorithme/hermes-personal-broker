@@ -3,8 +3,9 @@ FROM rust:1.100.0-alpine AS build
 # A C compiler for aws-lc-sys (rustls's crypto provider); no cmake needed on musl.
 RUN apk add --no-cache build-base
 WORKDIR /src
-# rust-toolchain.toml is left out on purpose: the image already has 1.100.0, and copying it
-# would make rustup fetch rustfmt and clippy for nothing.
+# rust-toolchain.toml is left out on purpose: the image already ships the same Rust release
+# (Renovate bumps both in its "rust toolchain" group), and copying it would make rustup fetch
+# rustfmt and clippy for nothing.
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 RUN cargo build --release --locked && cp target/release/hermes-personal-broker /broker
