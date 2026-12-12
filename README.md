@@ -113,6 +113,13 @@ It seeds messages over IMAP, then checks that `search` finds them, `read` return
 
 Build the image with `docker build -t hermes-personal-broker .`.
 
+CI (`.github/workflows/ci.yml`) runs all of the above, integration test included, on every pull request, on pushes to `main` and weekly. It also:
+- checks dependencies with cargo-deny against `deny.toml` (advisories, licenses, sources, and banned crates such as SMTP clients);
+- builds the image, runs it read-only with no capabilities, and checks `/healthz`, the 401 on `/mcp` and a clean stop on SIGTERM;
+- lints the workflows with actionlint and zizmor, and spelling with typos (`_typos.toml` lists accepted words).
+
+`clippy.toml` turns ADR-0001 into lint errors: calling an IMAP command that writes, or sending raw IMAP outside `imap::uid_search`, fails clippy. Run the dependency and spelling checks locally with `cargo deny check` and `typos`.
+
 ## License
 
 MIT

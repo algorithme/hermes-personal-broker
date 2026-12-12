@@ -28,6 +28,10 @@ const IMAP_PASSWORD: &str = "integration-test-only";
 
 #[tokio::test]
 #[ignore = "needs the test IMAP server: docker compose -f tests/imap/compose.yaml up -d"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "seeding the test server needs APPEND; the broker itself has no write path"
+)]
 async fn search_and_read_against_a_real_imap_server() {
     let logs = CapturedLogs::default();
     let filter: tracing_subscriber::filter::Targets = LOG_FILTER.parse().unwrap();

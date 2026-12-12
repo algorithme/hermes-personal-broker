@@ -228,6 +228,10 @@ async fn next_step(session: &mut Session, tag: &RequestId) -> Result<Step, Broke
 
 /// Sends `UID SEARCH` with its terms as synchronizing literals: each line after the first
 /// is sent only once the server has answered `+`. The only raw-command path in the broker.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ADR-0001: the one raw-command path; terms go as literals"
+)]
 async fn uid_search(session: &mut Session, criteria: &Criteria) -> Result<Vec<u32>, BrokerError> {
     let refused = BrokerError::Imap("imap_search_refused");
     let lines = criteria.to_lines();

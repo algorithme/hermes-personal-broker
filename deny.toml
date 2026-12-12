@@ -1,0 +1,36 @@
+# Dependency policy, checked in CI by `cargo deny --locked check` (cargo-deny 0.22).
+# An exception goes in `advisories.ignore` with a reason (and an `expiry` if it is temporary).
+
+[advisories]
+# Vulnerabilities always fail. Unsound advisories fail for transitive crates too: html2text and
+# html5ever sit on the path that parses hostile mail.
+unsound = "all"
+unmaintained = "workspace"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Every license in the locked tree today; anything else needs a decision before it lands.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "Zlib",
+    "CDLA-Permissive-2.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    # ADR-0001: the broker cannot send mail because it has no SMTP code.
+    { crate = "lettre", reason = "ADR-0001: no SMTP; supersede the ADR first" },
+    { crate = "async-smtp", reason = "ADR-0001: no SMTP; supersede the ADR first" },
+    { crate = "mail-send", reason = "ADR-0001: no SMTP; supersede the ADR first" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
