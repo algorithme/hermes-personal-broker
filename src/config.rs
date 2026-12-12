@@ -85,10 +85,13 @@ impl Config {
             return Err("BROKER_ALLOWED_HOSTS must list at least one host".into());
         }
 
+        // Whitespace and non-ASCII cannot survive the trip through an Authorization header,
+        // so such a token would start the broker yet never authenticate anyone.
         let token = read_secret("BROKER_TOKEN_FILE", &required("BROKER_TOKEN_FILE")?)?;
-        if token.expose().chars().count() < MIN_TOKEN_CHARS {
+        let raw = token.expose();
+        if raw.len() < MIN_TOKEN_CHARS || !raw.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(format!(
-                "BROKER_TOKEN_FILE: the token must be at least {MIN_TOKEN_CHARS} characters"
+                "BROKER_TOKEN_FILE: the token must be at least {MIN_TOKEN_CHARS} printable ASCII characters, without spaces"
             ));
         }
 
@@ -256,6 +259,23 @@ mod tests {
         let e = env("short-token", "pw");
         let err = load(&e).unwrap_err();
         assert!(err.starts_with("BROKER_TOKEN_FILE:") && !err.contains("short-token"));
+    }
+
+    #[test]
+    fn token_must_be_printable_ascii_without_spaces() {
+        let (head, tail) = TOKEN.split_at(16);
+        for bad in [
+            format!(" {TOKEN}"),
+            format!("{head}\n{tail}"),
+            format!("{head} {tail}"),
+            format!("\u{feff}{TOKEN}"),
+            format!("{TOKEN}é"),
+        ] {
+            let e = env(&bad, "pw");
+            let err = load(&e).unwrap_err();
+            assert!(err.starts_with("BROKER_TOKEN_FILE:"), "{bad:?}: {err}");
+            assert!(!err.contains(head) && !err.contains(tail), "{bad:?}: {err}");
+        }
     }
 
     #[test]

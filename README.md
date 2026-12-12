@@ -25,7 +25,7 @@ Notes:
 |---|---|---|
 | `IMAP_USER` | — | Required. The mailbox login (your Gmail address). |
 | `IMAP_PASSWORD_FILE` | — | Required. File holding the IMAP (app) password. |
-| `BROKER_TOKEN_FILE` | — | Required. File holding the bearer token clients must send; at least 32 characters. |
+| `BROKER_TOKEN_FILE` | — | Required. File holding the bearer token clients must send; at least 32 printable ASCII characters, no spaces. |
 | `IMAP_HOST` | `imap.gmail.com` | IMAP server, implicit TLS. |
 | `IMAP_PORT` | `993` | |
 | `BROKER_LISTEN_ADDR` | `0.0.0.0:8080` | |
