@@ -1,0 +1,35 @@
+name: Renovate
+
+on:
+  schedule:
+    # Daily at 06:00 UTC: security, patch and minor updates (majors wait for dashboard approval).
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+# Renovate acts only through RENOVATE_TOKEN and reads renovate.json5 from the repository itself,
+# so the job token needs no access and nothing is checked out.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {}
+    steps:
+      - name: Self-hosted Renovate
+        uses: renovatebot/github-action@0f8f1d776438c9c3eac685549bef128e74fc332d # v48.0.2
+        env:
+          # JSON-array form, so Renovate's env parser reads it unambiguously.
+          RENOVATE_REPOSITORIES: '["${{ github.repository }}"]'
+        with:
+          # RENOVATE_TOKEN: Settings → Secrets and variables → Actions. Fine-grained PAT scoped to
+          # this repository with:
+          #   Contents, Pull requests, Issues, Workflows: Read and write
+          #   Commit statuses: Read and write  (minimumReleaseAge posts renovate/stability-days)
+          #   Dependabot alerts: Read           (security PRs; also enable alerts in repo settings)
+          # A GitHub App with the same permissions avoids PAT rotation.
+          token: ${{ secrets.RENOVATE_TOKEN }}
