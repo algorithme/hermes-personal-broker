@@ -69,14 +69,16 @@ pub async fn search(cfg: &ImapConfig, input: SearchInput) -> Result<SearchOutput
             .try_collect()
             .await
             .map_err(imap_error)?;
-        for fetch in &fetches {
-            // async-imap also yields unsolicited FETCH responses; keep only what we asked for.
-            let Some(uid) = fetch.uid.filter(|uid| uids.contains(uid)) else {
+        for &uid in &uids {
+            // async-imap also yields unsolicited FETCH responses, such as a flags-only update
+            // for a UID we asked about: use the response that carries what we requested.
+            let Some(fetch) = fetches
+                .iter()
+                .filter(|f| f.uid == Some(uid))
+                .max_by_key(|f| (f.header().is_some(), f.bodystructure().is_some()))
+            else {
                 continue;
             };
-            if found.iter().any(|(seen_uid, _)| *seen_uid == uid) {
-                continue;
-            }
             let id = MessageId {
                 mailbox: mailbox.clone(),
                 uid_validity,
@@ -92,15 +94,15 @@ pub async fn search(cfg: &ImapConfig, input: SearchInput) -> Result<SearchOutput
                 fetch.bodystructure(),
                 internal_date,
             );
-            found.push((uid, summary));
+            found.push(summary);
         }
     }
     let _ = session.logout().await;
 
-    found.sort_by_key(|(uid, _)| std::cmp::Reverse(*uid));
+    // `uids` is newest first, so `found` already is.
     Ok(SearchOutput {
         total,
-        messages: found.into_iter().map(|(_, s)| s).collect(),
+        messages: found,
     })
 }
 
