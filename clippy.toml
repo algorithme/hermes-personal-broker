@@ -1,0 +1,37 @@
+# ADR-0001 tripwire: clippy fails if src/ directly calls one of the async-imap methods below,
+# which write, change state, or send raw IMAP. It is a tripwire, not a sandbox:
+# - examine, list and uid_fetch stay allowed, and async-imap formats their arguments into the
+#   command unescaped, so they must only ever get numeric UID sets and constant queries;
+# - Session's AsMut<T> still reaches the raw stream;
+# - a new IMAP dependency would bypass it.
+# CI fails if any path here stops resolving (clippy prints "does not refer to"), so an
+# async-imap upgrade cannot quietly turn the guard off.
+disallowed-methods = [
+    # Write and state-changing commands.
+    { path = "async_imap::Session::select", reason = "ADR-0001: open mailboxes with examine (read-only)" },
+    { path = "async_imap::Session::select_condstore", reason = "ADR-0001: open mailboxes with examine (read-only)" },
+    { path = "async_imap::Session::create", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::delete", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::rename", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::subscribe", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::unsubscribe", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::store", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::uid_store", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::copy", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::uid_copy", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::mv", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::uid_mv", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::expunge", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::uid_expunge", reason = "ADR-0001: the broker never writes" },
+    { path = "async_imap::Session::close", reason = "ADR-0001: the broker never writes (CLOSE expunges)" },
+    { path = "async_imap::Session::append", reason = "ADR-0001: the broker never writes" },
+    # Raw IMAP. async-imap's own search methods send the query text unescaped.
+    { path = "async_imap::Session::search", reason = "ADR-0001: use imap::uid_search, which sends terms as literals" },
+    { path = "async_imap::Session::uid_search", reason = "ADR-0001: use imap::uid_search, which sends terms as literals" },
+    { path = "async_imap::Session::run_command", reason = "ADR-0001: imap::uid_search is the only raw-command path" },
+    { path = "async_imap::Session::run_command_untagged", reason = "ADR-0001: imap::uid_search is the only raw-command path" },
+    { path = "async_imap::Session::run_command_and_check_ok", reason = "ADR-0001: imap::uid_search is the only raw-command path" },
+    # Reachable from Session through Deref<Target = Connection>.
+    { path = "async_imap::Connection::run_command_and_check_ok", reason = "ADR-0001: imap::uid_search is the only raw-command path" },
+    { path = "async_imap::Connection::get_mut", reason = "ADR-0001: no raw writes to the IMAP stream" },
+]
