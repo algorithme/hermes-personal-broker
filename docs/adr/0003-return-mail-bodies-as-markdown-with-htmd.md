@@ -15,9 +15,10 @@ tags: [mail, html, markdown, security]
 
 ## TL;DR
 
-`read` returns the body as Markdown. The HTML part is converted with htmd 0.7: links become numbered
-reference footnotes, images become their alt text only, and htmd's backslash escapes are removed so the
-agent reads the mail's own characters. Otherwise the plain part is used as is. A tree deeper than 256
+`read` returns the body as Markdown. Each HTML part is converted on its own with htmd 0.7: links stay
+inline as `[text](url)`, images become their alt text only, and htmd's backslash escapes are removed so
+the agent reads the mail's own characters. Plain parts are used as they are, and the plain side of an
+alternative replaces an HTML side that was cut or has no text of its own. A tree deeper than 256
 elements is flattened to text instead, because htmd recurses and a stack overflow kills the broker.
 
 ## Context
@@ -33,24 +34,27 @@ build). `BROKER_HTML_MAX_BYTES` already bounds that, below the 30 s call timeout
 
 ## Decision
 
-Prefer the HTML part, and fall back to the plain part when there is none or it converts to blank text.
-Parse once with htmd's `html_to_tree` and measure the depth iteratively. At or under `MAX_HTML_DEPTH`
-(256), convert with htmd 0.7:
-- `LinkStyle::Referenced` with `Full` references, in pure translation mode;
+Use the HTML side of an alternative, and the plain side instead when the HTML side was cut by the byte
+budget or has no text of its own (no letter or digit outside alt text and link targets) while the plain
+side has some. Keep parts outside an alternative in their order, plain ones as they are. Parse each HTML
+part on its own with htmd's `html_to_tree`, so unclosed markup in one cannot hide the next, and measure
+the depth iteratively. At or under `MAX_HTML_DEPTH` (256), convert with htmd 0.7:
+- `LinkStyle::Inlined`, in pure translation mode;
 - `script`, `style`, `head`, `template` and `iframe` skipped, and scripting off, so `<noscript>`
   content is parsed as markup;
 - `img` rendered as `[image: alt]`, with no URL;
-- all HTML parts converted together, so footnote numbers don't repeat;
 - htmd's backslash escapes removed again outside code spans and fenced blocks (`R&D`, not `R\&D`; a
-  footnote URL with `&b=2`, not `\&b=2`), except `\|` in table cells, `\"` in link titles and `\!`
-  before a link. The reader is an agent reading raw text, and copied addresses and URLs must be right.
+  link URL with `&b=2`, not `\&b=2`), except `\|` in table cells, `\"` in link titles and `\!`
+  before a link. A backtick in a link's destination or title is literal, not code. The reader is an
+  agent reading raw text, and copied addresses and URLs must be right.
 
 Above 256, flatten the same tree to text iteratively. A final pass over the whole body puts a backslash
 before every `[` that follows an unescaped `!` and before every unescaped `<` that could open a tag
 (CommonMark raw HTML: `</`, `<!`, `<?`, or a tag name followed by `/`, `>`, the end of the text or any
 character that is not visible ASCII, since renderers disagree on Unicode whitespace). Autolinks and
-htmd's `<…>` link destinations are left alone. The pass runs after the `max_chars` cut, because a cut
-can turn `<script:x>` into `<script`.
+htmd's `<…>` link destinations that start with a scheme are left alone. The pass runs before the
+`max_chars` cut, so its escapes count toward it. A cut can still turn `<script:x>` into `<script`; the
+body is then cut one character shorter, to make room for that escape.
 This covers the routes htmd's own escaping doesn't: `<pre>` text, the flattened fallback, plain parts,
 and a code span cut open by `max_chars`. The HTML byte budget stays, and html2text is removed.
 
@@ -61,13 +65,16 @@ and a code span cut open by `max_chars`. The HTML byte budget stays, and html2te
   fidelity was preferred.
 - **Plain part first, as before.** Why not: most mail carries both parts, so most bodies would stay
   plain and lose their link targets.
-- **Inline links `[text](url)`.** Why not: footnotes keep the prose readable and put every URL in one
-  visible list.
+- **Numbered reference footnotes (`LinkStyle::Referenced`)**, the first version of this decision. Why
+  not: the list sits after the whole body, so a body over the 50000-character `max_chars` cap loses
+  every link target; one numbering across parts forces all HTML parts into one parse, where unclosed
+  markup in one hides the next; and mail text such as `[1]: url` becomes a definition that overrides a
+  real footnote.
 - **Inline images `![alt](src)`.** Why not: any client that renders the output would fetch tracking
   pixels and injected exfiltration URLs.
 - **Keep htmd's CommonMark escapes.** Why not: a Markdown viewer hides them, but the agent reads the raw
   text, so `first\_last@example.com` and `…?a=1\&b=2` come out wrong when copied.
-- **Unescape only the footnote URLs.** Why not: addresses, amounts and references in the text would stay
+- **Unescape only the link URLs.** Why not: addresses, amounts and references in the text would stay
   escaped.
 - **A bigger thread stack instead of a depth guard.** Why not: it only moves the cliff, and the sender
   controls the depth.
@@ -75,7 +82,7 @@ and a code span cut open by `max_chars`. The HTML byte budget stays, and html2te
 ## Consequences
 
 **Positive:**
-- Bodies keep their structure and their links.
+- Bodies keep their structure, and each link sits next to its words.
 - No image and no raw HTML can render from mail content, whatever path the text took.
 - Hostile nesting degrades to plain text instead of crashing the broker.
 
@@ -89,7 +96,13 @@ and a code span cut open by `max_chars`. The HTML byte budget stays, and html2te
 - `<pre>` text is exact only in a fenced block. In a table cell, heading, emphasis or link text htmd
   writes it unfenced and it loses the mail's backslashes before punctuation. Links and bold inside a
   bare `<pre>` show as Markdown syntax inside its fence.
-- The footnote list sits at the end, so a body cut at `max_chars` can lose its link targets.
+- Long tracking URLs sit in the text and use up `max_chars`; a cut can end inside the last link's URL.
+- A URL with an unbalanced `)` reads right as raw text but ends early in a Markdown renderer, because
+  its escape is removed.
+- An HTML side whose only text is a preheader or a "view online" link still wins over a fuller plain
+  side.
+- A scheme-less link destination with a space (`<track/a b>`) gets a `\` before its `<`; a relative URL
+  in mail leads nowhere anyway.
 
 **Risks:**
 - An htmd upgrade could add recursion or change its escaping. Re-run the depth and image tests after any
@@ -115,3 +128,4 @@ Never call htmd's `convert` on a string, or on a tree whose depth has not been c
 | Date | Change | By |
 |---|---|---|
 | 2026-12-13 | Created | Olivier Morel |
+| 2026-12-13 | Inline links instead of footnotes; the plain side replaces an HTML side that was cut or has no text; parts kept in order, each HTML part converted on its own; escapes count toward `max_chars` (after an ultrareview of the branch) | Olivier Morel |

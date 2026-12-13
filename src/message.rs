@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use async_imap::imap_proto::{BodyContentCommon, BodyStructure};
 use htmd::element_handler::{HandlerResult, Handlers};
 use htmd::node::{Node, NodeType};
-use htmd::options::{BulletListMarker, LinkReferenceStyle, LinkStyle, Options, TranslationMode};
+use htmd::options::{BulletListMarker, LinkStyle, Options, TranslationMode};
 use htmd::{Element, HtmlToMarkdown};
 use mail_parser::{AddressList, DateTime, Message, MessageParser, MessagePart, PartKind};
 
@@ -55,10 +55,11 @@ pub fn summary(
     }
 }
 
-/// Builds the `read` result from the raw message. The body is Markdown: the HTML body parts
-/// converted, or, when there are none or they convert to blank text, the text/plain parts as
-/// they are. At most `html_max_bytes` of HTML is parsed (parse cost grows with nesting depth,
-/// and hostile mail can nest deeply), and the result is cut at `max_chars` characters;
+/// Builds the `read` result from the raw message. The body is Markdown: the body parts in
+/// order, HTML converted and plain text as it is. Of an alternative, the HTML side is used
+/// unless it was cut or has no text of its own and the plain side has some. At most
+/// `html_max_bytes` of HTML is parsed (parse cost grows with nesting depth, and hostile mail
+/// can nest deeply), and the body is cut at `max_chars` characters, escapes included;
 /// `truncated` reports either cut. Nothing in it renders as an image or as raw HTML.
 pub fn extract(
     id: String,
@@ -73,47 +74,64 @@ pub fn extract(
     let headers = Headers::of(&message);
     let root = message.root();
 
-    // mail-parser lists a part in both bodies when there is no alternative for it, and
-    // `text()` of an HTML part is raw HTML, so filter each body by kind. The HTML parts are
-    // converted together, so their link footnotes are numbered once.
+    // mail-parser lists a part without an alternative in both bodies, and each side of an
+    // alternative only in its own: HTML in `html_body`, plain in `text_body`. `text()` of an
+    // HTML part is raw HTML, so parts are handled by kind. Each HTML part is converted on its
+    // own, so unclosed markup in one cannot swallow the next.
+    let html_body: Vec<_> = root.html_body().collect();
+    let text_body: Vec<_> = root.text_body().collect();
+    let html_ids: Vec<_> = html_body.iter().map(MessagePart::id).collect();
+    let text_ids: Vec<_> = text_body.iter().map(MessagePart::id).collect();
     let mut budget = html_max_bytes;
-    let mut html_cut = false;
-    let mut html = String::new();
-    for part in root
-        .html_body()
+    let mut converted = HashMap::new();
+    let (mut html_side_cut, mut html_side_has_text) = (false, false);
+    for part in html_body
+        .iter()
         .filter(|p| matches!(p.kind(), PartKind::Html))
-        .filter_map(|p| p.text())
     {
-        let end = part.floor_char_boundary(budget.min(part.len()));
-        html_cut |= end < part.len();
+        let html = part.text().unwrap_or_default();
+        let end = html.floor_char_boundary(budget.min(html.len()));
         budget -= end;
-        if end > 0 {
-            if !html.is_empty() {
-                html.push_str("<br><br>");
-            }
-            html.push_str(&part[..end]);
+        let (markdown, has_text) = html_to_markdown(&html[..end]);
+        let cut = end < html.len();
+        if !text_ids.contains(&part.id()) {
+            html_side_cut |= cut;
+            html_side_has_text |= has_text;
         }
+        converted.insert(part.id(), (markdown, cut));
     }
-    let converted = html_to_markdown(&html);
-    let body = if converted.trim().is_empty() {
-        let plain = root
-            .text_body()
-            .filter(|p| matches!(p.kind(), PartKind::Text))
-            .filter_map(|p| p.text())
-            .filter(|t| !t.trim().is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        // An HTML cut no longer describes a body taken from the plain part.
-        if !plain.is_empty() {
-            html_cut = false;
-        }
-        plain
+    // The HTML side of an alternative gives way to a plain side with text when it was cut or
+    // has no text of its own (only images, say).
+    let plain_side_has_text = text_body.iter().any(|p| {
+        matches!(p.kind(), PartKind::Text)
+            && !html_ids.contains(&p.id())
+            && p.text().is_some_and(|t| !t.trim().is_empty())
+    });
+    let parts = if plain_side_has_text && (html_side_cut || !html_side_has_text) {
+        &text_body
     } else {
-        converted
+        &html_body
     };
-    // Cut first: a cut can turn `<script:x>` into `<script`, which only then opens HTML.
-    let (body, chars_cut) = truncate_chars(body, max_chars);
-    let body = neutralize(&body);
+    let mut html_cut = false;
+    let mut pieces: Vec<Cow<'_, str>> = Vec::new();
+    for part in parts {
+        let piece = match part.kind() {
+            PartKind::Html => converted.get(&part.id()).map(|(markdown, cut)| {
+                html_cut |= cut;
+                Cow::Borrowed(markdown.as_str())
+            }),
+            PartKind::Text => part.text(),
+            _ => None,
+        };
+        pieces.extend(piece.filter(|t| !t.trim().is_empty()));
+    }
+    // Escape before the cut, so the escapes count toward `max_chars`. A cut can still turn
+    // `<script:x>` into `<script`, which only then opens HTML; only the last `<` can change,
+    // so cutting one character less leaves room for its escape.
+    let (mut body, chars_cut) = truncate_chars(neutralize(&pieces.join("\n\n")), max_chars);
+    if chars_cut && neutralize(&body).len() > body.len() {
+        body = neutralize(&truncate_chars(body, max_chars - 1).0);
+    }
     let truncated = html_cut || chars_cut;
 
     // Judge the same leaves BODYSTRUCTURE describes (not mail-parser's own attachment list,
@@ -160,18 +178,18 @@ pub fn truncate_chars(mut text: String, max: usize) -> (String, bool) {
     }
 }
 
-/// HTML to Markdown with htmd: links as numbered reference footnotes, images as their alt
-/// text only, and the mail's own characters without htmd's backslash escapes (`unescape`).
-/// A tree deeper than `MAX_HTML_DEPTH` is flattened to text instead. Nothing is fetched.
-/// The result still needs `neutralize`.
-fn html_to_markdown(html: &str) -> String {
+/// HTML to Markdown with htmd: inline links, images as their alt text only, and the mail's
+/// own characters without htmd's backslash escapes (`unescape`). A tree deeper than
+/// `MAX_HTML_DEPTH` is flattened to text instead. Nothing is fetched. Also says whether the
+/// HTML has text of its own: a letter or digit outside alt text, link targets and skipped
+/// elements. The result still needs `neutralize`.
+fn html_to_markdown(html: &str) -> (String, bool) {
     if html.is_empty() {
-        return String::new();
+        return (String::new(), false);
     }
     let converter = HtmlToMarkdown::builder()
         .options(Options {
-            link_style: LinkStyle::Referenced,
-            link_reference_style: LinkReferenceStyle::Full,
+            link_style: LinkStyle::Inlined,
             bullet_list_marker: BulletListMarker::Dash,
             ul_bullet_spacing: 1,
             ol_number_spacing: 1,
@@ -197,14 +215,16 @@ fn html_to_markdown(html: &str) -> String {
         )
         .build();
     let Ok(tree) = converter.html_to_tree(html) else {
-        return String::new();
+        return (String::new(), false);
     };
-    if max_depth(tree.root()) > MAX_HTML_DEPTH {
-        return flatten_text(tree.root());
-    }
-    converter
-        .convert(&tree)
-        .map_or_else(|_| flatten_text(tree.root()), |md| unescape(&md))
+    let text = flatten_text(tree.root());
+    let has_text = text.chars().any(char::is_alphanumeric);
+    let markdown = if max_depth(tree.root()) > MAX_HTML_DEPTH {
+        text
+    } else {
+        converter.convert(&tree).map_or(text, |md| unescape(&md))
+    };
+    (markdown, has_text)
 }
 
 /// Removes the backslashes htmd puts before ASCII punctuation, so the agent reads the mail's
@@ -212,7 +232,9 @@ fn html_to_markdown(html: &str) -> String {
 /// Kept: `\|` (table cells), `\"` (link titles) and `\!` (a `!` just before a link). Code is
 /// copied as it is, since htmd escapes nothing in it: a code span or a fenced block runs from a
 /// backtick run to the next run of the same length (htmd makes a fence longer than any run
-/// inside it). The runs are indexed first, so unmatched ones cost no rescan.
+/// inside it). The runs are indexed first, so unmatched ones cost no rescan. A backtick in a
+/// link's destination or title is literal: htmd escapes every `]` of the mail's text, so a bare
+/// `](` outside code always starts a link of its own.
 // shortcut: a <pre> that htmd writes without a fence (in a table cell, heading, emphasis or link
 // text) loses the mail's own backslashes before punctuation, revisit if such mail matters.
 fn unescape(text: &str) -> String {
@@ -228,7 +250,7 @@ fn unescape(text: &str) -> String {
         }
         i += n.max(1);
     }
-    let mut i = 0;
+    let (mut i, mut literal_until) = (0, 0);
     while let Some(c) = text[i..].chars().next() {
         match c {
             '\\' => match bytes.get(i + 1) {
@@ -241,7 +263,12 @@ fn unescape(text: &str) -> String {
                     i += 1;
                 }
             },
-            '`' => {
+            ']' if bytes.get(i + 1) == Some(&b'(') => {
+                literal_until = link_tail_end(bytes, i + 2);
+                out.push(']');
+                i += 1;
+            }
+            '`' if i >= literal_until => {
                 let n = ticks_at(i);
                 let end = runs
                     .get(&n)
@@ -257,6 +284,24 @@ fn unescape(text: &str) -> String {
         }
     }
     out
+}
+
+/// Where the destination and title htmd writes after a link's `](` end: at the first `)` on
+/// the line outside a `"…"` title and not escaped (htmd escapes every parenthesis in a
+/// destination). Returns `start` when the line has none.
+fn link_tail_end(bytes: &[u8], start: usize) -> usize {
+    let (mut i, mut quoted) = (start, false);
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'\n' => break,
+            b'\\' => i += 1,
+            b'"' => quoted = !quoted,
+            b')' if !quoted => return i,
+            _ => {}
+        }
+        i += 1;
+    }
+    start
 }
 
 /// Alt text made safe to place inside `[image: …]`: one line, at most 100 characters, and
@@ -413,8 +458,10 @@ fn neutralize(body: &str) -> String {
 /// Whether a `<` followed by `rest` could start raw HTML in CommonMark: a closing tag, a
 /// comment, declaration or processing instruction, or a tag name followed by `/`, `>`, the end
 /// of the text or any character that is not visible ASCII (renderers differ on what counts as
-/// whitespace). Autolinks such as `<https://…>` and
-/// `<alice@example.com>`, and htmd's `<…>` link destinations, are not HTML and stay as they are.
+/// whitespace). Autolinks such as `<https://…>` and `<alice@example.com>` are not HTML and
+/// stay as they are, as do htmd's `<…>` link destinations that start with a scheme.
+// shortcut: a scheme-less destination with a space (`](<track/a b>)`) gets a `\` and stops being
+// a link in a renderer; a relative URL in mail leads nowhere, revisit if one must stay a link.
 fn opens_html(rest: &str) -> bool {
     let mut chars = rest.chars();
     match chars.next() {
@@ -598,11 +645,9 @@ mod tests {
         for expected in [
             "# News",
             "**bold**",
-            "[a link][1]",
-            "[another][2]",
+            "[a link](https://a.example/x)",
+            "[another](https://b.example/y?q=1)",
             "- one\n- two",
-            "[1]: https://a.example/x",
-            "[2]: https://b.example/y?q=1",
         ] {
             assert!(
                 out.body.contains(expected),
@@ -666,7 +711,7 @@ mod tests {
         ));
         assert!(
             out.body
-                .contains("[1]: <https://maps.example/?q=1 Main St, Town>"),
+                .contains("[map](<https://maps.example/?q=1 Main St, Town>)"),
             "{}",
             out.body
         );
@@ -709,9 +754,9 @@ mod tests {
         ));
         for expected in [
             "R&D costs $100 * 2, ref ABC_123_X, write to first_last@example.com. 1. # ~x~",
-            "[1]: https://cal.example/add?start=1&end=2",
-            "[2]: https://en.example/wiki/Foo_(bar)",
-            r#"[3]: https://e.example/t "say \"hi\" `now""#,
+            "[Add](https://cal.example/add?start=1&end=2)",
+            "[wiki](https://en.example/wiki/Foo_(bar))",
+            r#"[t](https://e.example/t "say \"hi\" `now")"#,
             r"`a\*b_c`",
             r"C:\\Users \*x\* _y_",
             r"bare \*pre\*",
@@ -798,7 +843,20 @@ mod tests {
         for max in 1..60 {
             let cut = extract("id".into(), raw.as_bytes(), None, max, HTML_MAX).unwrap();
             assert!(no_raw_html(&cut.body), "max_chars {max}: {}", cut.body);
+            assert!(
+                cut.body.chars().count() <= max,
+                "max_chars {max}: {}",
+                cut.body
+            );
         }
+        // Escapes count toward max_chars.
+        let raw = format!(
+            "{HEAD}Content-Type: text/plain\r\n\r\n{}\r\n",
+            "</".repeat(50)
+        );
+        let cut = extract("id".into(), raw.as_bytes(), None, 30, HTML_MAX).unwrap();
+        assert_eq!(cut.body.chars().count(), 30, "{}", cut.body);
+        assert!(no_raw_html(&cut.body), "{}", cut.body);
     }
 
     #[test]
@@ -807,27 +865,37 @@ mod tests {
             "plain",
             r#"<p>Hello!<a href="https://e.example/t">there</a></p>"#,
         ));
-        assert!(out.body.contains("\\![there][1]"), "{}", out.body);
+        assert!(
+            out.body.contains("\\![there](https://e.example/t)"),
+            "{}",
+            out.body
+        );
         assert!(no_image_syntax(&out.body), "{}", out.body);
     }
 
     #[test]
-    fn several_html_parts_share_one_footnote_list() {
+    fn each_html_part_is_converted_on_its_own() {
+        // The first part leaves a comment open; it must not swallow the second part.
         let out = read(&format!(
-            "{HEAD}Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/html\r\n\r\n<p>First <a href=\"https://one.example/\">one</a></p>\r\n--m\r\nContent-Type: application/pdf; name=a.pdf\r\nContent-Disposition: attachment; filename=a.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--m\r\nContent-Type: text/html\r\n\r\n<p>Second <a href=\"https://two.example/\">two</a></p>\r\n--m--\r\n"
+            "{HEAD}Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/html\r\n\r\n<p>First <a href=\"https://one.example/\">one</a></p><!-- open\r\n--m\r\nContent-Type: application/pdf; name=a.pdf\r\nContent-Disposition: attachment; filename=a.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--m\r\nContent-Type: text/html\r\n\r\n<p>Second <a href=\"https://two.example/\">two</a></p>\r\n--m--\r\n"
         ));
-        for expected in [
-            "[one][1]",
-            "[two][2]",
-            "[1]: https://one.example/",
-            "[2]: https://two.example/",
-        ] {
-            assert!(
-                out.body.contains(expected),
-                "{expected:?} not in {}",
-                out.body
-            );
-        }
+        assert_eq!(
+            out.body,
+            "First [one](https://one.example/)\n\nSecond [two](https://two.example/)"
+        );
+    }
+
+    #[test]
+    fn plain_parts_outside_an_alternative_are_kept_in_order() {
+        // A list footer after the alternative, and a plain body before an inline HTML part.
+        let footer = read(&format!(
+            "{HEAD}Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nPlain side\r\n--b\r\nContent-Type: text/html\r\n\r\n<p>HTML side</p>\r\n--b--\r\n--m\r\nContent-Type: text/plain\r\n\r\nList footer\r\n--m--\r\n"
+        ));
+        assert_eq!(footer.body.trim_end(), "HTML side\n\nList footer");
+        let mixed = read(&format!(
+            "{HEAD}Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain\r\n\r\nHello, see below.\r\n--m\r\nContent-Type: text/html\r\n\r\n<p>A <b>snippet</b></p>\r\n--m--\r\n"
+        ));
+        assert_eq!(mixed.body.trim_end(), "Hello, see below.\n\nA **snippet**");
     }
 
     #[test]
@@ -842,12 +910,33 @@ mod tests {
     }
 
     #[test]
-    fn html_that_converts_to_nothing_falls_back_to_plain() {
-        let out = read(&alternative(
-            "The plain text",
+    fn html_without_text_of_its_own_gives_way_to_plain() {
+        for html in [
             r#"<img src="https://t.example/banner.png">"#,
+            // Alt text, link targets and invisible characters are not text of its own.
+            r#"<a href="https://c.example/"><img alt="Spring sale"></a><img alt="Shop now">&zwnj;&nbsp;"#,
+        ] {
+            let out = read(&alternative("The plain text", html));
+            assert_eq!(out.body.trim_end(), "The plain text", "{html}");
+        }
+        // Without a plain side, the image labels are all there is.
+        let only = read(&format!(
+            "{HEAD}Content-Type: text/html\r\n\r\n<img alt=\"Spring sale\">\r\n"
         ));
-        assert_eq!(out.body.trim_end(), "The plain text");
+        assert_eq!(only.body, "[image: Spring sale]");
+    }
+
+    #[test]
+    fn html_cut_by_the_budget_gives_way_to_plain() {
+        let raw = alternative(
+            "The whole plain text",
+            &format!("<p>{}</p>", "x".repeat(100)),
+        );
+        let out = extract("id".into(), raw.as_bytes(), None, 20_000, 50).unwrap();
+        assert_eq!(
+            (out.body.trim_end(), out.truncated),
+            ("The whole plain text", false)
+        );
     }
 
     /// Runs `f` on a thread with tokio's default blocking-thread stack (2 MiB), so a
@@ -898,9 +987,9 @@ mod tests {
                 html_to_markdown(&code),
             )
         });
-        assert!(at_limit.contains("[x][1]") && at_limit.contains("[1]: https://e.example/z"));
-        assert_eq!(over, "x");
-        assert!(code.contains('x'));
+        assert!(at_limit.0.contains("[x](https://e.example/z)"));
+        assert_eq!(over, ("x".into(), true));
+        assert!(code.0.contains('x'));
     }
 
     #[test]

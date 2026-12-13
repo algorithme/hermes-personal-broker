@@ -170,8 +170,8 @@ async fn search_and_read_against_a_real_imap_server() {
         ("Hello", &json!(true))
     );
 
-    // HTML mail comes back as Markdown: the HTML part over the plain one, links as numbered
-    // footnotes, images as their alt text without the URL.
+    // HTML mail comes back as Markdown: the HTML part over the plain one, links inline,
+    // images as their alt text without the URL.
     let news = ok(call(&client, "search", json!({ "text": html_marker })).await);
     assert_eq!(news["total"], 1);
     let news_id = news["messages"][0]["id"].as_str().unwrap();
@@ -180,8 +180,7 @@ async fn search_and_read_against_a_real_imap_server() {
     println!("MARKDOWN BODY:\n{body}");
     for expected in [
         "**Big**",
-        "[the article][1]",
-        "[1]: https://news.example.test/article",
+        "[the article](https://news.example.test/article)",
         "[image: Logo]",
     ] {
         assert!(body.contains(expected), "{expected:?} not in {body}");

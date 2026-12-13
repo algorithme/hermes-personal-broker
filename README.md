@@ -9,7 +9,7 @@ The broker is the only place the IMAP app password lives. It offers the agent tw
 | Tool | Inputs (all optional unless noted) | Returns |
 |---|---|---|
 | `search` | `from`, `subject`, `text`, `since`, `before` (`YYYY-MM-DD`; `since` inclusive, `before` exclusive), `unread_only`, `scope` (`inbox` default, or `all` for the mailbox flagged `\All`, e.g. Gmail's localized "All Mail"), `limit` (1–50, default 20) | `total` matches, and up to `limit` messages newest first: `id`, `date`, `from`, `to`, `subject`, `unread`, `has_attachments`. No body text. |
-| `read` | `id` (required, from `search`), `max_chars` (1–50000, default 20000) | `date`, `from`, `to`, `cc`, `subject`, `body` (Markdown: the HTML part converted, with links as numbered footnotes (`[text][1]` … `[1]: url`) and images as `[image: alt]` without their URL; the plain-text part as it is when there is no usable HTML. Text keeps the mail's own characters, without Markdown backslash escapes, except `\|` in table cells and two safety escapes: `![` becomes `!\[` and a `<` that could open an HTML tag becomes `\<`; the footnote list comes last, so a body cut at `max_chars` may lose it; the safety escapes are added after the cut and can make the body a few characters longer), `truncated` (body cut at `max_chars`, or HTML cut at `BROKER_HTML_MAX_BYTES`), and `attachments` as `name`, `type`, `size` only: named parts, except inline images such as logos. |
+| `read` | `id` (required, from `search`), `max_chars` (1–50000, default 20000) | `date`, `from`, `to`, `cc`, `subject`, `body` (Markdown: the parts in order, HTML converted with links inline (`[text](url)`) and images as `[image: alt]` without their URL, plain text as it is; of a plain/HTML alternative, the HTML side unless it was cut at `BROKER_HTML_MAX_BYTES` or has no text of its own. Text keeps the mail's own characters, without Markdown backslash escapes, except `\|` in table cells and two safety escapes: `![` becomes `!\[` and a `<` that could open an HTML tag becomes `\<`; the escapes count toward `max_chars`), `truncated` (body cut at `max_chars`, or HTML cut at `BROKER_HTML_MAX_BYTES`), and `attachments` as `name`, `type`, `size` only: named parts, except inline images such as logos. |
 
 Results are JSON in `structuredContent`, with the same JSON as a text block for clients that only read text. Errors are tool results with `isError: true` and a fixed sentence, for example "this id is stale because the mailbox changed; run search again".
 
@@ -109,7 +109,7 @@ cargo test -- --ignored --nocapture
 docker compose -f tests/imap/compose.yaml down
 ```
 
-It seeds messages over IMAP, then checks that `search` finds them, `read` returns the body without marking the message seen, an HTML newsletter comes back as Markdown with footnote links and no image URL, `scope: all` uses the `\All` mailbox, foreign and stale ids are refused, `/mcp` without the token gets 401, and the logs hold no mail content.
+It seeds messages over IMAP, then checks that `search` finds them, `read` returns the body without marking the message seen, an HTML newsletter comes back as Markdown with inline links and no image URL, `scope: all` uses the `\All` mailbox, foreign and stale ids are refused, `/mcp` without the token gets 401, and the logs hold no mail content.
 
 Build the image with `docker build -t hermes-personal-broker .`.
 
