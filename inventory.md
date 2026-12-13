@@ -20,7 +20,7 @@ subprojects:
       - Cargo.toml
     lockfile: Cargo.lock
     manifest_hashes:
-      Cargo.toml: "733d274ec4a370fb5597bdcd2baf67b76db077c62c6547b86f801a04e2b9ea50"
+      Cargo.toml: "734732f275e6724c1142eb538dfd8bb833373fc9961b1b1e200a27bd90ab65e2"
     update_commands:
       security: cargo audit
       patch: cargo update

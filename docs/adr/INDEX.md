@@ -9,3 +9,4 @@ without modifying files.
 |---|---|---|---|---|---|---|
 | [0001](0001-keep-the-mail-broker-read-only-by-construction.md) | Keep the mail broker read-only by construction | technology | accepted | 2026-12-10 |  |  |
 | [0002](0002-serve-mcp-statelessly-over-streamable-http-behind-a-bearer-token.md) | Serve MCP statelessly over Streamable HTTP with rmcp, behind a bearer token | technology | accepted | 2026-12-10 |  |  |
+| [0003](0003-return-mail-bodies-as-markdown-with-htmd.md) | Return mail bodies as Markdown, converted from HTML with htmd behind a depth guard | technology | accepted | 2026-12-13 |  |  |

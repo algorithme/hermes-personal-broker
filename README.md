@@ -2,14 +2,14 @@
 
 Read-only mail broker that exposes a mailbox to an AI assistant over MCP, keeping the mail credentials out of the agent.
 
-The broker is the only place the IMAP app password lives. It offers the agent two tools, `search` and `read`, over MCP (Streamable HTTP at `/mcp`). It cannot send, move, flag or delete mail, because that code does not exist: there is no SMTP dependency, mailboxes are opened with `EXAMINE` (read-only) and bodies are fetched with `BODY.PEEK`, so reading never marks a message as seen. Mail is treated as untrusted input: its text only ever appears inside named result fields, HTML is converted to plain text locally, and nothing is fetched or followed.
+The broker is the only place the IMAP app password lives. It offers the agent two tools, `search` and `read`, over MCP (Streamable HTTP at `/mcp`). It cannot send, move, flag or delete mail, because that code does not exist: there is no SMTP dependency, mailboxes are opened with `EXAMINE` (read-only) and bodies are fetched with `BODY.PEEK`, so reading never marks a message as seen. Mail is treated as untrusted input: its text only ever appears inside named result fields, HTML is converted to Markdown locally (images reduced to their alt text, so nothing in a body can render as a remote image), and nothing is fetched or followed.
 
 ## Tools
 
 | Tool | Inputs (all optional unless noted) | Returns |
 |---|---|---|
 | `search` | `from`, `subject`, `text`, `since`, `before` (`YYYY-MM-DD`; `since` inclusive, `before` exclusive), `unread_only`, `scope` (`inbox` default, or `all` for the mailbox flagged `\All`, e.g. Gmail's localized "All Mail"), `limit` (1–50, default 20) | `total` matches, and up to `limit` messages newest first: `id`, `date`, `from`, `to`, `subject`, `unread`, `has_attachments`. No body text. |
-| `read` | `id` (required, from `search`), `max_chars` (1–50000, default 20000) | `date`, `from`, `to`, `cc`, `subject`, `body` (plain text; HTML-only mail is converted, link targets kept as text footnotes), `truncated` (body cut at `max_chars`, or HTML cut at `BROKER_HTML_MAX_BYTES`), and `attachments` as `name`, `type`, `size` only: named parts, except inline images such as logos. |
+| `read` | `id` (required, from `search`), `max_chars` (1–50000, default 20000) | `date`, `from`, `to`, `cc`, `subject`, `body` (Markdown: the HTML part converted, with links as numbered footnotes (`[text][1]` … `[1]: url`) and images as `[image: alt]` without their URL; the plain-text part as it is when there is no usable HTML. Text keeps the mail's own characters, without Markdown backslash escapes, except `\|` in table cells and two safety escapes: `![` becomes `!\[` and a `<` that could open an HTML tag becomes `\<`; the footnote list comes last, so a body cut at `max_chars` may lose it; the safety escapes are added after the cut and can make the body a few characters longer), `truncated` (body cut at `max_chars`, or HTML cut at `BROKER_HTML_MAX_BYTES`), and `attachments` as `name`, `type`, `size` only: named parts, except inline images such as logos. |
 
 Results are JSON in `structuredContent`, with the same JSON as a text block for clients that only read text. Errors are tool results with `isError: true` and a fixed sentence, for example "this id is stale because the mailbox changed; run search again".
 
@@ -33,7 +33,7 @@ Notes:
 | `BROKER_SEARCH_CAP_PER_HOUR` | `120` | |
 | `BROKER_READ_CAP_PER_HOUR` | `60` | |
 | `BROKER_CALL_TIMEOUT_SECS` | `30` | Upper bound on one tool call, IMAP work included (1–600). |
-| `BROKER_HTML_MAX_BYTES` | `524288` | For HTML-only mail, at most this much HTML is converted to text; beyond it the body is cut and `truncated` is true. Bounds the CPU a deeply nested hostile email can cost: the call timeout does not stop a conversion already running, so keep this near the default. |
+| `BROKER_HTML_MAX_BYTES` | `524288` | At most this much of a message's HTML is converted to Markdown; beyond it the body is cut and `truncated` is true. Bounds the CPU a deeply nested hostile email can cost (up to about 15 s at the default, in a release build): the call timeout does not stop a conversion already running, so keep this near the default. HTML nested more than 256 levels deep is returned as plain text instead of Markdown (ADR-0003). |
 | `IMAP_TLS_INSECURE_ACCEPT_ANY_CERT_FOR_TESTS` | off | Test only. Accepts any server certificate; refused unless `IMAP_HOST` is loopback, and logged as a warning at start-up. |
 
 Secret files are read once at start-up; a trailing newline is ignored. A missing or invalid setting stops the broker with a message naming the variable. `GET /healthz` answers `ok` without authentication; everything on `/mcp` needs `Authorization: Bearer <token>`.
@@ -109,7 +109,7 @@ cargo test -- --ignored --nocapture
 docker compose -f tests/imap/compose.yaml down
 ```
 
-It seeds messages over IMAP, then checks that `search` finds them, `read` returns the body without marking the message seen, `scope: all` uses the `\All` mailbox, foreign and stale ids are refused, `/mcp` without the token gets 401, and the logs hold no mail content.
+It seeds messages over IMAP, then checks that `search` finds them, `read` returns the body without marking the message seen, an HTML newsletter comes back as Markdown with footnote links and no image URL, `scope: all` uses the `\All` mailbox, foreign and stale ids are refused, `/mcp` without the token gets 401, and the logs hold no mail content.
 
 Build the image with `docker build -t hermes-personal-broker .`.
 
