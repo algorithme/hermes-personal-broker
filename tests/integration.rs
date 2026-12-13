@@ -69,6 +69,12 @@ async fn search_and_read_against_a_real_imap_server() {
         .append("All Mail", None, None, &all_message)
         .await
         .unwrap();
+    // A different token, so the `text: marker` counts below stay exact.
+    let html_marker = format!("hq{nonce}");
+    imap_session
+        .append("INBOX", None, None, html_message(&html_marker))
+        .await
+        .unwrap();
     imap_session
         .append("Junk", None, None, message("Junk", &marker, false))
         .await
@@ -164,6 +170,23 @@ async fn search_and_read_against_a_real_imap_server() {
         ("Hello", &json!(true))
     );
 
+    // HTML mail comes back as Markdown: the HTML part over the plain one, links inline,
+    // images as their alt text without the URL.
+    let news = ok(call(&client, "search", json!({ "text": html_marker })).await);
+    assert_eq!(news["total"], 1);
+    let news_id = news["messages"][0]["id"].as_str().unwrap();
+    let news = ok(call(&client, "read", json!({ "id": news_id })).await);
+    let body = news["body"].as_str().unwrap();
+    println!("MARKDOWN BODY:\n{body}");
+    for expected in [
+        "**Big**",
+        "[the article](https://news.example.test/article)",
+        "[image: Logo]",
+    ] {
+        assert!(body.contains(expected), "{expected:?} not in {body}");
+    }
+    assert!(!body.contains("pixel.example.test") && !body.contains("Plain fallback"));
+
     // The message is still unseen, checked directly on the server and through search.
     let uid = MessageId::decode(&id).unwrap().uid;
     imap_session.examine("INBOX").await.unwrap();
@@ -240,6 +263,8 @@ async fn search_and_read_against_a_real_imap_server() {
         "example.test",
         "Hello from",
         "report.pdf",
+        html_marker.as_str(),
+        "the article",
         TOKEN,
         IMAP_PASSWORD,
         user.as_str(),
@@ -301,6 +326,14 @@ fn message(encoded_subject: &str, marker: &str, with_attachment: bool) -> String
     };
     format!(
         "From: Integration Sender <sender@example.test>\r\nTo: Recipient <recipient@example.test>\r\nSubject: {encoded_subject}\r\nDate: Thu, 10 Dec 2026 12:00:00 +0100\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello from the integration test {marker}.\r\n{attachment}--b--\r\n"
+    )
+}
+
+/// A newsletter-style multipart/alternative message: a plain part, and an HTML part with a
+/// link and a remote image.
+fn html_message(marker: &str) -> String {
+    format!(
+        "From: News <news@example.test>\r\nTo: Recipient <recipient@example.test>\r\nSubject: Newsletter {marker}\r\nDate: Thu, 10 Dec 2026 13:00:00 +0100\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"a\"\r\n\r\n--a\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPlain fallback {marker}\r\n--a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p><b>Big</b> news {marker}: read <a href=\"https://news.example.test/article\">the article</a>.</p><img src=\"https://pixel.example.test/p.gif\" alt=\"Logo\">\r\n--a--\r\n"
     )
 }
 

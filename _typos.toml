@@ -6,3 +6,5 @@ unparseable = "unparseable"
 caf = "caf"
 # As in "mis-set".
 mis = "mis"
+# The SMTP HELO command, as in mail-send's `helo_host`.
+helo = "helo"

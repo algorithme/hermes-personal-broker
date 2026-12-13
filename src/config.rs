@@ -51,7 +51,7 @@ pub struct Config {
     pub token: Secret,
     pub search_cap: usize,
     pub read_cap: usize,
-    /// Upper bound on the HTML handed to the HTML-to-text converter per message (bytes).
+    /// Upper bound on the HTML handed to the HTML-to-Markdown converter per message (bytes).
     pub html_max_bytes: usize,
     /// Upper bound on one tool call, IMAP work included.
     pub call_timeout: Duration,

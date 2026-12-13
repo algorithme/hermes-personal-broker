@@ -81,3 +81,4 @@ mailbox, in `src/`; a feature that needs one must first supersede this ADR. Keep
 | Date | Change | By |
 |---|---|---|
 | 2026-12-11 | Created | Olivier Morel |
+| 2026-12-13 | Stack: html2text replaced by htmd for HTML conversion (ADR-0003) | Olivier Morel |

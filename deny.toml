@@ -2,7 +2,7 @@
 # An exception goes in `advisories.ignore` with a reason (and an `expiry` if it is temporary).
 
 [advisories]
-# Vulnerabilities always fail. Unsound advisories fail for transitive crates too: html2text and
+# Vulnerabilities always fail. Unsound advisories fail for transitive crates too: htmd and
 # html5ever sit on the path that parses hostile mail.
 unsound = "all"
 unmaintained = "workspace"
