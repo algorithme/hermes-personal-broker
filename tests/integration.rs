@@ -4,14 +4,19 @@
 //!     cargo test -- --ignored --nocapture
 //!     docker compose -f tests/imap/compose.yaml down
 //!
-//! Seeding uses IMAP APPEND from this test only; the broker itself has no write path.
+//! Two accounts on the same test mailbox: `alpha` over implicit TLS with every read tool and
+//! three folders, `beta` over STARTTLS with search and read on INBOX only. Both pin the
+//! certificate the test captures from Dovecot. Seeding uses IMAP CREATE and APPEND from this
+//! test only.
 
+use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_imap::types::{Fetch, Flag};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use futures_util::TryStreamExt;
-use hermes_personal_broker::config::Config;
+use hermes_personal_broker::config::{Config, ServerConfig};
 use hermes_personal_broker::id::MessageId;
 use hermes_personal_broker::{LOG_FILTER, app, imap};
 use rmcp::ServiceExt;
@@ -20,6 +25,13 @@ use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::client::danger::{
+    HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
+};
+use tokio_rustls::rustls::crypto::{CryptoProvider, aws_lc_rs};
+use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use tokio_rustls::rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::prelude::*;
 
@@ -30,9 +42,9 @@ const IMAP_PASSWORD: &str = "integration-test-only";
 #[ignore = "needs the test IMAP server: docker compose -f tests/imap/compose.yaml up -d"]
 #[expect(
     clippy::disallowed_methods,
-    reason = "seeding the test server needs APPEND; the broker itself has no write path"
+    reason = "seeding the test server needs CREATE and APPEND"
 )]
-async fn search_and_read_against_a_real_imap_server() {
+async fn accounts_folders_and_tools_against_a_real_imap_server() {
     let logs = CapturedLogs::default();
     let filter: tracing_subscriber::filter::Targets = LOG_FILTER.parse().unwrap();
     tracing_subscriber::registry()
@@ -47,10 +59,18 @@ async fn search_and_read_against_a_real_imap_server() {
         .as_nanos();
     let marker = format!("zq{nonce}");
     let user = format!("it-{nonce}");
-    let config = test_config(&user);
+    let label = format!("Label-{nonce}");
+    let cert = capture_cert_with_retry(port("TEST_IMAP_PORT", 31993)).await;
+    let config = test_config(&user, &label, &cert);
+    let [alpha, beta] = &config.accounts[..] else {
+        panic!("two accounts expected");
+    };
 
-    // Seed: one INBOX message with an attachment, one in "All Mail", one in Junk.
-    let mut imap_session = connect_with_retry(&config).await;
+    // Seed: one INBOX message with an attachment, one in "All Mail", one in Junk, one in a
+    // label folder created for this run.
+    let mut imap_session = imap::connect(&alpha.imap)
+        .await
+        .expect("the seeding session connects over implicit TLS with the pinned certificate");
     let inbox_message = message(
         &format!("=?UTF-8?Q?Rapport_caf=C3=A9_{marker}?="),
         &marker,
@@ -85,6 +105,16 @@ async fn search_and_read_against_a_real_imap_server() {
         .unwrap()
         .uid_validity
         .unwrap();
+    imap_session.create(&label).await.unwrap();
+    imap_session
+        .append(
+            &label,
+            None,
+            None,
+            message(&format!("Labelled {marker}"), "labelled", false),
+        )
+        .await
+        .unwrap();
 
     // Start the broker in-process.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -93,42 +123,64 @@ async fn search_and_read_against_a_real_imap_server() {
     let base = format!("http://{addr}");
     let http = reqwest::Client::new();
 
-    // Raw HTTP: health check, and /mcp refuses requests without the right token.
+    // Raw HTTP: health check; account endpoints refuse requests without the right token, and
+    // an unknown account is not found once the token is right.
     let health = http.get(format!("{base}/healthz")).send().await.unwrap();
     assert_eq!(health.status(), 200);
     assert_eq!(health.text().await.unwrap(), "ok");
-    for authorization in [None, Some("Bearer wrong-token-0123456789abcdef0123")] {
-        let mut request = discover_request(&http, &base, "127.0.0.1");
-        if let Some(value) = authorization {
-            request = request.header("authorization", value);
+    for path in ["/mcp/alpha", "/mcp/beta", "/mcp/nope", "/mcp"] {
+        for authorization in [None, Some("Bearer wrong-token-0123456789abcdef0123")] {
+            let mut request = discover_request(&http, &base, path, "127.0.0.1");
+            if let Some(value) = authorization {
+                request = request.header("authorization", value);
+            }
+            assert_eq!(
+                request.send().await.unwrap().status(),
+                401,
+                "{path} {authorization:?}"
+            );
         }
-        assert_eq!(
-            request.send().await.unwrap().status(),
-            401,
-            "{authorization:?}"
-        );
     }
-    // Hermes calls http://broker:8080/mcp; its Host header must pass rmcp's Host check.
-    let as_hermes = discover_request(&http, &base, "broker:8080")
+    let unknown = discover_request(&http, &base, "/mcp/nope", "127.0.0.1")
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 404);
+    // Hermes calls http://broker:8080/mcp/<name>; its Host header must pass rmcp's Host check.
+    let as_hermes = discover_request(&http, &base, "/mcp/alpha", "broker:8080")
         .header("authorization", format!("Bearer {TOKEN}"))
         .send()
         .await
         .unwrap();
     assert_eq!(as_hermes.status(), 200);
 
-    // MCP client with the token.
-    let transport = StreamableHttpClientTransport::from_config(
-        StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp")).auth_header(TOKEN),
-    );
-    let client = ().serve(transport).await.expect("MCP client connects");
-
+    // One MCP client per account, both with the token. Each lists only its account's tools.
+    let client = mcp_client(&base, "alpha").await;
+    let beta_client = mcp_client(&base, "beta").await;
     let tools = client.list_all_tools().await.unwrap();
-    let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
-    names.sort();
-    assert_eq!(names, ["read", "search"]);
+    assert_eq!(tool_names(&tools), ["list_folders", "read", "search"]);
     println!(
         "ADVERTISED TOOLS:\n{}",
         serde_json::to_string_pretty(&tools).unwrap()
+    );
+    assert_eq!(
+        tool_names(&beta_client.list_all_tools().await.unwrap()),
+        ["read", "search"]
+    );
+
+    // list_folders: the configured folders under their listed names; Junk and Drafts exist
+    // on the server but are not configured.
+    let listed = ok(call(&client, "list_folders", json!({})).await);
+    let mut folders = listed["folders"].as_array().unwrap().clone();
+    folders.sort_by_key(|f| f["name"].as_str().unwrap().to_string());
+    assert_eq!(
+        folders,
+        [
+            json!({ "name": "All Mail", "special_use": "\\All" }),
+            json!({ "name": "INBOX", "special_use": null }),
+            json!({ "name": label, "special_use": null }),
+        ]
     );
 
     // search finds the seeded message, unread, with its attachment flagged.
@@ -213,11 +265,11 @@ async fn search_and_read_against_a_real_imap_server() {
     .await);
     assert_eq!(still_unread["total"], 1);
 
-    // scope "all" uses the \All mailbox, and its ids are readable.
+    // folder "\All" uses the mailbox flagged \All, and its ids are readable on alpha only.
     let archived = ok(call(
         &client,
         "search",
-        json!({ "scope": "all", "text": "archived" }),
+        json!({ "folder": "\\All", "text": "archived" }),
     )
     .await);
     assert_eq!(archived["total"], 1);
@@ -225,8 +277,68 @@ async fn search_and_read_against_a_real_imap_server() {
     assert_eq!(MessageId::decode(archived_id).unwrap().mailbox, "All Mail");
     let archived_read = ok(call(&client, "read", json!({ "id": archived_id })).await);
     assert!(archived_read["body"].as_str().unwrap().contains("archived"));
+    assert!(
+        err(call(&beta_client, "read", json!({ "id": archived_id })).await)
+            .contains("not in a folder available to this account")
+    );
 
-    // Refusals: another mailbox, a stale UIDVALIDITY, a malformed id, a bad date.
+    // A configured folder by its name.
+    let labelled = ok(call(
+        &client,
+        "search",
+        json!({ "folder": label, "text": "labelled" }),
+    )
+    .await);
+    assert_eq!(labelled["total"], 1);
+    let labelled_id = labelled["messages"][0]["id"].as_str().unwrap();
+    assert!(
+        ok(call(&client, "read", json!({ "id": labelled_id })).await)["body"]
+            .as_str()
+            .unwrap()
+            .contains("labelled")
+    );
+
+    // beta reaches INBOX over STARTTLS, and nothing else.
+    let over_starttls = ok(call(&beta_client, "search", json!({ "text": marker })).await);
+    assert_eq!(over_starttls["total"], 1);
+    assert_eq!(over_starttls["messages"][0]["id"], id.as_str());
+    assert!(
+        err(call(&beta_client, "search", json!({ "folder": "\\All" })).await)
+            .contains("not available to this account")
+    );
+    let unknown_tool = beta_client
+        .call_tool(CallToolRequestParams::new("list_folders"))
+        .await;
+    assert!(
+        unknown_tool.is_err(),
+        "list_folders is not beta's: {unknown_tool:?}"
+    );
+
+    // A wrong pin fails the TLS handshake, before LOGIN.
+    let mut flipped = cert.as_ref().to_vec();
+    *flipped.last_mut().unwrap() ^= 1;
+    let wrong_pin = ServerConfig {
+        pinned_cert: Some(CertificateDer::from(flipped)),
+        ..beta.imap.clone()
+    };
+    assert_eq!(
+        imap::connect(&wrong_pin).await.err().map(|e| e.kind()),
+        Some("imap_tls")
+    );
+
+    // Refusals: an unconfigured folder by name or role, a forged id for one, a stale
+    // UIDVALIDITY, a malformed id, a bad date.
+    for folder in ["Junk", "\\Junk", "Drafts", "Nope"] {
+        assert!(
+            err(call(&client, "search", json!({ "folder": folder })).await)
+                .contains("this folder is not available to this account"),
+            "{folder}"
+        );
+    }
+    assert!(
+        err(call(&client, "search", json!({ "folder": "\\Spam" })).await)
+            .contains("use a name from list_folders")
+    );
     let junk_id = MessageId {
         mailbox: "Junk".into(),
         uid_validity: junk_validity,
@@ -235,7 +347,7 @@ async fn search_and_read_against_a_real_imap_server() {
     .encode();
     assert!(
         err(call(&client, "read", json!({ "id": junk_id })).await)
-            .contains("not point to a searchable mailbox")
+            .contains("not in a folder available to this account")
     );
     let mut stale = MessageId::decode(&id).unwrap();
     stale.uid_validity = stale.uid_validity.wrapping_add(1);
@@ -247,14 +359,17 @@ async fn search_and_read_against_a_real_imap_server() {
 
     let _ = imap_session.logout().await;
     let _ = client.cancel().await;
+    let _ = beta_client.cancel().await;
 
     // Logs: one line per tool call, and no mail content or secrets.
     let logged = logs.text();
     println!("BROKER LOG:\n{logged}");
     assert!(logged.contains("tool=\"search\"") && logged.contains("outcome=\"ok\""));
+    assert!(logged.contains("account=\"alpha\"") && logged.contains("account=\"beta\""));
     assert!(
         logged.contains("outcome=\"stale_id\"")
             && logged.contains("outcome=\"mailbox_not_allowed\"")
+            && logged.contains("outcome=\"folder_not_allowed\"")
     );
     for secret_or_content in [
         marker.as_str(),
@@ -268,6 +383,9 @@ async fn search_and_read_against_a_real_imap_server() {
         TOKEN,
         IMAP_PASSWORD,
         user.as_str(),
+        label.as_str(),
+        "All Mail",
+        "Junk",
     ] {
         assert!(
             !logged.contains(secret_or_content),
@@ -276,46 +394,147 @@ async fn search_and_read_against_a_real_imap_server() {
     }
 }
 
-fn test_config(user: &str) -> Config {
-    let dir = std::env::temp_dir().join(format!("broker-it-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("token"), format!("{TOKEN}\n")).unwrap();
-    std::fs::write(dir.join("password"), IMAP_PASSWORD).unwrap();
-    let vars = [
-        ("BROKER_TOKEN_FILE", dir.join("token").display().to_string()),
-        (
-            "IMAP_PASSWORD_FILE",
-            dir.join("password").display().to_string(),
-        ),
-        ("IMAP_USER", user.to_string()),
-        ("IMAP_HOST", "127.0.0.1".into()),
-        (
-            "IMAP_PORT",
-            std::env::var("TEST_IMAP_PORT").unwrap_or_else(|_| "31993".into()),
-        ),
-        ("IMAP_TLS_INSECURE_ACCEPT_ANY_CERT_FOR_TESTS", "true".into()),
-    ];
-    Config::from_lookup(|name| {
-        vars.iter()
-            .find(|(k, _)| *k == name)
-            .map(|(_, v)| v.clone())
+fn port(var: &str, default: u16) -> u16 {
+    std::env::var(var)
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(default)
+}
+
+/// Both accounts log in as `user` on the test server, each pinned to its certificate.
+fn test_config(user: &str, label: &str, cert: &CertificateDer<'_>) -> Config {
+    let implicit = port("TEST_IMAP_PORT", 31993);
+    let starttls = port("TEST_IMAP_STARTTLS_PORT", 31143);
+    let text = format!(
+        r#"
+token_file = "token"
+listen_addr = "127.0.0.1:0"
+
+[accounts.alpha]
+address = "{user}@example.test"
+tools = ["search", "read", "list_folders"]
+folders = ["INBOX", "\\All", "{label}"]
+imap = {{ host = "127.0.0.1", port = {implicit}, password_file = "password", pinned_cert_file = "dovecot.pem" }}
+
+[accounts.beta]
+address = "{user}@example.test"
+tools = ["search", "read"]
+folders = ["INBOX"]
+imap = {{ host = "127.0.0.1", port = {starttls}, tls = "starttls", password_file = "password", pinned_cert_file = "dovecot.pem" }}
+"#
+    );
+    let encoded = BASE64_STANDARD.encode(cert);
+    let lines: Vec<&str> = encoded
+        .as_bytes()
+        .chunks(64)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect();
+    let pem = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        lines.join("\n")
+    );
+    Config::from_toml(&text, &|path| match path {
+        "token" => Ok(format!("{TOKEN}\n")),
+        "password" => Ok(IMAP_PASSWORD.into()),
+        "dovecot.pem" => Ok(pem.clone()),
+        _ => Err(io::ErrorKind::NotFound.into()),
     })
     .expect("test configuration is valid")
 }
 
-/// `compose up -d` returns before Dovecot listens, so retry the first connection briefly.
-async fn connect_with_retry(
-    config: &Config,
-) -> async_imap::Session<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+/// `compose up -d` returns before Dovecot listens, so retry the capture briefly.
+async fn capture_cert_with_retry(port: u16) -> CertificateDer<'static> {
     for _ in 0..40 {
-        if let Ok(session) = imap::connect(&config.imap).await {
-            return session;
+        if let Some(cert) = capture_cert(port).await {
+            return cert;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     panic!(
         "cannot reach the test IMAP server on 127.0.0.1; start it with: docker compose -f tests/imap/compose.yaml up -d"
     );
+}
+
+/// The certificate the server presents over implicit TLS. The handshake is then aborted, so
+/// not even this test ever trusts an unchecked certificate.
+async fn capture_cert(port: u16) -> Option<CertificateDer<'static>> {
+    let provider = Arc::new(aws_lc_rs::default_provider());
+    let capture = Arc::new(Capture {
+        seen: Mutex::default(),
+        provider: provider.clone(),
+    });
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(capture.clone())
+        .with_no_client_auth();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .ok()?;
+    let handshake = TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("127.0.0.1").unwrap(), tcp)
+        .await;
+    assert!(handshake.is_err(), "the capture must abort the handshake");
+    capture.seen.lock().unwrap().take()
+}
+
+#[derive(Debug)]
+struct Capture {
+    seen: Mutex<Option<CertificateDer<'static>>>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for Capture {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, tokio_rustls::rustls::Error> {
+        *self.seen.lock().unwrap() = Some(end_entity.clone().into_owned());
+        Err(tokio_rustls::rustls::Error::General("captured".into()))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, tokio_rustls::rustls::Error> {
+        Err(tokio_rustls::rustls::Error::General("captured".into()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, tokio_rustls::rustls::Error> {
+        Err(tokio_rustls::rustls::Error::General("captured".into()))
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+async fn mcp_client(base: &str, account: &str) -> RunningService<RoleClient, ()> {
+    let transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp/{account}"))
+            .auth_header(TOKEN),
+    );
+    ().serve(transport).await.expect("MCP client connects")
+}
+
+fn tool_names(tools: &[rmcp::model::Tool]) -> Vec<String> {
+    let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
+    names.sort();
+    names
 }
 
 fn message(encoded_subject: &str, marker: &str, with_attachment: bool) -> String {
@@ -337,8 +556,13 @@ fn html_message(marker: &str) -> String {
     )
 }
 
-fn discover_request(http: &reqwest::Client, base: &str, host: &str) -> reqwest::RequestBuilder {
-    http.post(format!("{base}/mcp"))
+fn discover_request(
+    http: &reqwest::Client,
+    base: &str,
+    path: &str,
+    host: &str,
+) -> reqwest::RequestBuilder {
+    http.post(format!("{base}{path}"))
         .header("host", host)
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")

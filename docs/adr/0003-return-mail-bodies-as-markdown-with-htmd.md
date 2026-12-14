@@ -2,7 +2,7 @@
 adr: 3
 title: Return mail bodies as Markdown, converted from HTML with htmd behind a depth guard
 type: technology
-status: accepted
+status: implemented
 date: 2026-12-13
 deciders: [Olivier Morel]
 supersedes: null
@@ -129,3 +129,4 @@ Never call htmd's `convert` on a string, or on a tree whose depth has not been c
 |---|---|---|
 | 2026-12-13 | Created | Olivier Morel |
 | 2026-12-13 | Inline links instead of footnotes; the plain side replaces an HTML side that was cut or has no text; parts kept in order, each HTML part converted on its own; escapes count toward `max_chars` (after an ultrareview of the branch) | Olivier Morel |
+| 2026-12-13 | Implemented: shipped in PR #5 (https://github.com/algorithme/hermes-personal-broker/pull/5) | Olivier Morel |

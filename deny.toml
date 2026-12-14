@@ -25,10 +25,10 @@ allow = [
 multiple-versions = "warn"
 wildcards = "deny"
 deny = [
-    # ADR-0001: the broker cannot send mail because it has no SMTP code.
-    { crate = "lettre", reason = "ADR-0001: no SMTP; supersede the ADR first" },
-    { crate = "async-smtp", reason = "ADR-0001: no SMTP; supersede the ADR first" },
-    { crate = "mail-send", reason = "ADR-0001: no SMTP; supersede the ADR first" },
+    # ADR-0004: mail is sent only through mail-send, and only once the send tool exists.
+    { crate = "lettre", reason = "ADR-0004: sending goes through mail-send only" },
+    { crate = "async-smtp", reason = "ADR-0004: sending goes through mail-send only" },
+    { crate = "mail-send", reason = "ADR-0004: no SMTP until the send tool lands, with its allow-list" },
 ]
 
 [sources]

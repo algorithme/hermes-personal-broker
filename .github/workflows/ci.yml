@@ -43,10 +43,10 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings 2>&1 | tee "$RUNNER_TEMP/clippy.log"
 
       # Clippy only warns, without failing, when a clippy.toml path stops resolving.
-      - name: Check that every ADR-0001 guard path in clippy.toml resolves
+      - name: Check that every ADR-0004 guard path in clippy.toml resolves
         run: |
           if grep -q 'does not refer to' "$RUNNER_TEMP/clippy.log"; then
-            echo "::error file=clippy.toml::a disallowed-methods path no longer resolves, so part of the ADR-0001 guard is off"
+            echo "::error file=clippy.toml::a disallowed-methods path no longer resolves, so part of the ADR-0004 guard is off"
             exit 1
           fi
 
@@ -93,32 +93,40 @@ jobs:
       - name: Build
         run: docker build -t hermes-personal-broker:ci .
 
-      # As in the README: read-only root, no capabilities, secrets readable by uid 65532.
-      # IMAP_HOST is loopback so the run can never reach a real mailbox.
+      # As in the README: read-only root, no capabilities, config and secrets readable by
+      # uid 65532. The account's IMAP host is loopback so the run can never reach a real mailbox.
       - name: Run the image
         run: |
           secrets="$RUNNER_TEMP/secrets"
           mkdir -m 755 "$secrets"
           openssl rand -hex 32 > "$secrets/broker_token"
           echo smoke-test-only > "$secrets/imap_password"
+          cat > "$secrets/broker.toml" <<'TOML'
+          token_file = "/run/secrets/broker_token"
+
+          [accounts.smoke]
+          address = "smoke@example.test"
+          tools = ["search", "read", "list_folders"]
+          folders = ["INBOX"]
+          imap = { host = "127.0.0.1", port = 993, password_file = "/run/secrets/imap_password" }
+          TOML
           chmod 644 "$secrets"/*
           docker run -d --name broker \
             --read-only --cap-drop ALL --security-opt no-new-privileges \
             -p 127.0.0.1:8080:8080 \
             -v "$secrets:/run/secrets:ro" \
-            -e IMAP_HOST=127.0.0.1 \
-            -e IMAP_USER=smoke@example.test \
-            -e IMAP_PASSWORD_FILE=/run/secrets/imap_password \
-            -e BROKER_TOKEN_FILE=/run/secrets/broker_token \
+            -e BROKER_CONFIG_FILE=/run/secrets/broker.toml \
             hermes-personal-broker:ci
 
-      - name: /healthz answers ok and /mcp without the token answers 401
+      - name: /healthz answers ok, and the account endpoint without the token answers 401
         run: |
           # --retry-all-errors: docker-proxy accepts, then drops, connections until the broker listens.
           health=$(curl -fsS --retry 15 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/healthz)
           test "$health" = ok
-          status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8080/mcp)
-          test "$status" = 401
+          for path in /mcp/smoke /mcp; do
+            status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:8080$path")
+            test "$status" = 401
+          done
 
       # docker stop exits 0 even when it has to SIGKILL, so check the process's own exit code.
       - name: Stops cleanly on SIGTERM

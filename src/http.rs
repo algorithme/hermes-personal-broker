@@ -1,4 +1,5 @@
-//! HTTP edges: the bearer-token check in front of `/mcp`, and the unauthenticated health check.
+//! HTTP edges: the bearer-token check in front of everything but `/healthz`, and that
+//! unauthenticated health check.
 
 use std::sync::Arc;
 
@@ -23,7 +24,8 @@ pub fn token_matches(authorization: Option<&HeaderValue>, token: &Secret) -> boo
         && bool::from(presented.trim().as_bytes().ct_eq(token.expose().as_bytes()))
 }
 
-/// Middleware for `/mcp`: anything without the right bearer token gets an empty 401.
+/// Middleware for every path but `/healthz`: anything without the right bearer token gets an
+/// empty 401.
 pub async fn require_bearer(
     State(token): State<Arc<Secret>>,
     request: Request,
@@ -32,7 +34,7 @@ pub async fn require_bearer(
     if token_matches(request.headers().get(header::AUTHORIZATION), &token) {
         return next.run(request).await;
     }
-    tracing::warn!("rejected an /mcp request without a valid bearer token");
+    tracing::warn!("rejected a request without a valid bearer token");
     (
         StatusCode::UNAUTHORIZED,
         [(header::WWW_AUTHENTICATE, "Bearer")],

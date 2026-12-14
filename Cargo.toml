@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
-description = "Read-only MCP mail broker: lets an AI assistant search and read an IMAP mailbox without holding its credentials"
+description = "MCP mail broker: lets an AI assistant use mail accounts, each limited to the tools and folders it allows, without holding their credentials"
 repository = "https://github.com/algorithme/hermes-personal-broker"
 publish = false
 
@@ -26,12 +26,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }
 
 [dev-dependencies]
 rmcp = { version = "3.13", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["test-util"] }
+base64 = "0.23"
 
 [profile.release]
 strip = true

@@ -20,7 +20,7 @@ subprojects:
       - Cargo.toml
     lockfile: Cargo.lock
     manifest_hashes:
-      Cargo.toml: "734732f275e6724c1142eb538dfd8bb833373fc9961b1b1e200a27bd90ab65e2"
+      Cargo.toml: "a91f14a417ba038308a60fc9c1b7b2aec90e34e96230d061246fd27262df6568"
     update_commands:
       security: cargo audit
       patch: cargo update
@@ -39,7 +39,7 @@ subprojects:
     notes:
       - "rust-toolchain.toml pins the toolchain CI uses and must match the Dockerfile's rust image; Renovate bumps both in its 'rust toolchain' group, created only after dashboard approval."
       - "rust-version in Cargo.toml is mail-parser's MSRV floor, not the toolchain; raise it only when a dependency requires it."
-      - "ADR-0001: deny.toml bans SMTP crates and clippy.toml disallows async-imap write and raw-command methods. After an async-imap bump, CI fails if a clippy.toml path stops resolving ('does not refer to'); fix the path, never drop the entry."
+      - "ADR-0004: deny.toml bans SMTP crates until the send tool lands, and clippy.toml disallows async-imap write and raw-command methods outside named functions with their own #[expect]. After an async-imap bump, CI fails if a clippy.toml path stops resolving ('does not refer to'); fix the path, never drop the entry."
       - "CI also runs cargo deny --locked check (not installed locally) and the Dovecot integration test, which the gate's cargo test includes."
       - "cargo-audit 0.22 and cargo-edit (cargo upgrade) 0.13 were available at refresh time."
 
@@ -80,7 +80,7 @@ subprojects:
       - tests/imap/compose.yaml
     lockfile: null
     manifest_hashes:
-      tests/imap/compose.yaml: "7ea110ab09848d61bcc4a207db8b17644d368238163fbdfc0e7826d4bf6266a3"
+      tests/imap/compose.yaml: "38003493ae85b0c7fac2278a8f20adb25fda4d302962271503e441465890425f"
     update_commands:
       security: docker scout cves dovecot/dovecot:2.4.5
       patch: ""
@@ -95,7 +95,7 @@ subprojects:
     excluded: []
     manual-only: []
     notes:
-      - "Test-only Dovecot for tests/integration.rs; it never holds real mail. Its all-mail.conf is mounted from the same directory, so check it still loads after a Dovecot bump (the integration test does)."
+      - "Test-only Dovecot for tests/integration.rs; it never holds real mail. Its mailboxes.conf is mounted from the same directory, so check it still loads after a Dovecot bump (the integration test does)."
       - "config:recommended ignores **/tests/**; renovate.json5 sets ignorePaths: [] so Renovate still sees this file."
 
   - id: ci-workflows
@@ -108,7 +108,7 @@ subprojects:
       - .github/workflows/renovate.yml
     lockfile: null
     manifest_hashes:
-      .github/workflows/ci.yml: "e5581203231ed640b9766cfc7a3b785179813cb8126cf432ed9c1f715d5714b6"
+      .github/workflows/ci.yml: "286001c8ef8420a9436487adcccbbaaa6c199bb9a7d213cd54d6992ee4c27ec7"
       .github/workflows/renovate.yml: "f86de1b6700a85c6083a053b166c258c1bc57fb49878dc093c265913477b4609"
     update_commands:
       security: actionlint
