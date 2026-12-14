@@ -15,9 +15,10 @@ tags: [mcp, transport, security, logging]
 
 ## TL;DR
 
-The broker serves MCP with rmcp 3.13 over Streamable HTTP at `/mcp`, statelessly for every
-client, behind a constant-time bearer-token check and a Host allow-list
-(`BROKER_ALLOWED_HOSTS`); Hermes therefore negotiates the 2026-07-28 protocol directly.
+The broker serves MCP with rmcp 3.13 over Streamable HTTP at `/mcp/<name>`, one endpoint per
+account (ADR-0005), statelessly for every client, behind a constant-time bearer-token check and
+a Host allow-list (`allowed_hosts`); Hermes therefore negotiates the 2026-07-28 protocol
+directly.
 
 ## Context
 
@@ -31,7 +32,7 @@ without OAuth, keep no state, and leak no mail content into logs.
 Mount rmcp's `StreamableHttpService` in axum with `legacy_session_mode(false)` and
 `json_response(true)`, so every request, modern or classic, is served without a session. A
 middleware requires `Authorization: Bearer <token>` (token read from a file, compared in constant
-time); rmcp's Host check gets `BROKER_ALLOWED_HOSTS` (default `broker,localhost,127.0.0.1`). The
+time); rmcp's Host check gets `allowed_hosts` (default `broker,localhost,127.0.0.1`). The
 log filter is fixed in code (`info,rmcp=warn,rmcp::service=error`) and `RUST_LOG` is ignored.
 
 ## Rationale
@@ -52,18 +53,18 @@ log filter is fixed in code (`info,rmcp=warn,rmcp::service=error`) and `RUST_LOG
 **Positive:** no session state; works with both negotiation paths (verified with Python `mcp`
 2.3.0 in auto and legacy modes); only token holders on the `personal` network can call the tools;
 logs are content-free by construction.
-**Negative:** renaming the Compose service requires updating `BROKER_ALLOWED_HOSTS`; debugging
+**Negative:** renaming the Compose service requires updating `allowed_hosts`; debugging
 rmcp internals needs a code change to the filter; malformed tool arguments become JSON-RPC
 errors, which Hermes counts toward its three-failures pause.
 **Risks:** 2026-07-28 support in rmcp is recent, and an SDK upgrade could change these defaults;
-a leaked token gives full read access to the mailbox (rotate it by replacing the file and
-restarting both containers).
+a leaked token allows reading every configured account and allow-listed sending (ADR-0004);
+rotate it by replacing the file and restarting both containers.
 
 ## Agent guidance
 
-Keep `/mcp` behind `require_bearer` and the log filter fixed in code; do not enable rmcp
-sessions, OAuth or `RUST_LOG`-driven filtering without superseding this ADR. After any rmcp
-upgrade, check that the Host and `server/discover` tests still pass (`src/lib.rs`,
+Keep every path under `/mcp` behind `require_bearer` and the log filter fixed in code; do not
+enable rmcp sessions, OAuth or `RUST_LOG`-driven filtering without superseding this ADR. After
+any rmcp upgrade, check that the Host and `server/discover` tests still pass (`src/lib.rs`,
 `tests/integration.rs`).
 
 ## References
@@ -79,3 +80,4 @@ upgrade, check that the Host and `server/discover` tests still pass (`src/lib.rs
 | Date | Change | By |
 |---|---|---|
 | 2026-12-11 | Created | Olivier Morel |
+| 2026-12-13 | One endpoint per account at `/mcp/<name>`; `BROKER_ALLOWED_HOSTS` moved to the TOML `allowed_hosts` (ADR-0005); a leaked token now also allows allow-listed sending (ADR-0004) | Olivier Morel |

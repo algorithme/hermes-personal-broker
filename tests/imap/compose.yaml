@@ -10,6 +10,7 @@ services:
       # Any user name logs in with this password (Dovecot's test image default passdb).
       USER_PASSWORD: integration-test-only
     ports:
-      - "127.0.0.1:31993:31993"
+      - "127.0.0.1:31993:31993"   # implicit TLS
+      - "127.0.0.1:31143:31143"   # STARTTLS (the Proton Bridge path)
     volumes:
-      - ./all-mail.conf:/etc/dovecot/conf.d/all-mail.conf:ro
+      - ./mailboxes.conf:/etc/dovecot/conf.d/mailboxes.conf:ro

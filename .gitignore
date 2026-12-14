@@ -1,3 +1,5 @@
 /target
 # Local secret files (see README); this repository is public.
 secrets/
+# Local broker configurations (see README); they name your accounts and secret files.
+*.local.toml

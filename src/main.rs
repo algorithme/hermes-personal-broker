@@ -33,7 +33,9 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    tracing::info!(addr = %config.listen_addr, imap_host = %config.imap.host, "broker listening");
+    // Account names only: they are the operator's labels, while addresses and hosts stay out.
+    let accounts: Vec<&str> = config.accounts.iter().map(|a| a.name.as_str()).collect();
+    tracing::info!(addr = %config.listen_addr, accounts = %accounts.join(","), "broker listening");
     if let Err(e) = axum::serve(listener, app(&config))
         .with_graceful_shutdown(shutdown())
         .await

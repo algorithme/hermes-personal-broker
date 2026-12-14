@@ -2,11 +2,11 @@
 adr: 1
 title: Keep the mail broker read-only by construction
 type: technology
-status: accepted
+status: superseded
 date: 2026-12-10
 deciders: [Olivier Morel]
 supersedes: null
-superseded-by: null
+superseded-by: 4
 depends-on: []
 tags: [security, imap, read-only]
 ---
@@ -82,3 +82,4 @@ mailbox, in `src/`; a feature that needs one must first supersede this ADR. Keep
 |---|---|---|
 | 2026-12-11 | Created | Olivier Morel |
 | 2026-12-13 | Stack: html2text replaced by htmd for HTML conversion (ADR-0003) | Olivier Morel |
+| 2026-12-13 | Superseded by ADR-0004 (per-account access, verified flag writes, drafts, allow-listed sending) | Olivier Morel |
