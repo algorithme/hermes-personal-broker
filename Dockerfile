@@ -1,5 +1,5 @@
 # Build a static musl binary, then ship it alone in an empty image.
-FROM rust:1.100.1-alpine@sha256:2f8c15e04967a212aa08ed42123f793030e0db65b3d5da840b54cc48ef4bd51b AS build
+FROM rust:1.100.1-alpine@sha256:b8769b1979dc43609b76fbdedeef1cf9eab05958d18dea18cf8a73e6f50a4ba8 AS build
 # A C compiler for aws-lc-sys (rustls's crypto provider); no cmake needed on musl.
 RUN apk add --no-cache build-base
 WORKDIR /src
