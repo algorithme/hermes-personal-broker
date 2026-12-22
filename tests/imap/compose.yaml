@@ -5,7 +5,7 @@
 name: broker-integration-test
 services:
   imap:
-    image: dovecot/dovecot:2.4.5@sha256:2564985c2ab4ed7e6390256ce6ecbe771c9a346241bc9e56f7d10585c7b51aa4
+    image: dovecot/dovecot:2.4.5@sha256:9d18926dae1304cc7daff288c62bb85dbb438375bfa52ee025c47d6eed1863bd
     environment:
       # Any user name logs in with this password (Dovecot's test image default passdb).
       USER_PASSWORD: integration-test-only
